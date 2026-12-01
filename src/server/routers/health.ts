@@ -26,6 +26,8 @@ import { getDataPath } from '@/src/lib/dataPathCollect'
 import { readHistory } from '@/src/lib/healthHistory'
 import { NODES, RESTARTABLE_UNITS, STAGES } from '@/src/lib/dataPath'
 import { requestBrokerRestart } from '@/src/server/maintenance'
+import { recordingHealthSchema } from '@/src/recording-health/contract'
+import { getRecordingHealth } from '@/src/recording-health/instance'
 
 const execFileAsync = promisify(execFile)
 
@@ -524,6 +526,12 @@ export const healthRouter = router({
       })),
     }))
     .query(() => readThermalTruth()),
+
+  recording: publicProcedure
+    .meta({ openapi: { method: 'GET', path: '/health/recording', protect: true, tags: ['Health'] } })
+    .input(z.object({}))
+    .output(recordingHealthSchema)
+    .query(() => getRecordingHealth()),
 
   /**
    * System → Health's data path: every stage from sensors to outputs judged

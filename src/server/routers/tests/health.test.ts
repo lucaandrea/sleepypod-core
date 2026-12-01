@@ -13,6 +13,8 @@ import type * as ChildProcessModule from 'node:child_process'
 
 const processMock = vi.hoisted(() => ({ execFile: vi.fn() }))
 const maintenanceMock = vi.hoisted(() => ({ requestBrokerRestart: vi.fn() }))
+const recordingMock = vi.hoisted(() => ({ getRecordingHealth: vi.fn() }))
+vi.mock('@/src/recording-health/instance', () => recordingMock)
 vi.mock('@/src/server/maintenance', () => maintenanceMock)
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof ChildProcessModule>()
@@ -120,6 +122,20 @@ vi.mock('@/src/db/integrity', () => integrityMock)
 
 const { healthRouter } = await import('@/src/server/routers/health')
 const caller = healthRouter.createCaller({})
+
+describe('recording readiness', () => {
+  it('exposes the authenticated read-only report without collecting hardware again', async () => {
+    const report = { apiVersion: 1, generatedAt: 1000, expiresAt: 61000, state: 'unknown',
+      summary: 'Recording checks are incomplete', checks: [], historicalWindowHours: 24 }
+    recordingMock.getRecordingHealth.mockResolvedValue(report)
+    await expect(caller.recording({})).resolves.toEqual(report)
+    expect(healthRouter._def.procedures.recording._def.meta).toMatchObject({
+      openapi: { method: 'GET', path: '/health/recording', protect: true },
+    })
+    expect(sharedClientMock.client.connect).not.toHaveBeenCalled()
+    expect(schedulerMock.getJobManager).not.toHaveBeenCalled()
+  })
+})
 
 describe('allowlisted service restarts', () => {
   it('queues a core restart without downloading an update or waiting for its own shutdown', async () => {
