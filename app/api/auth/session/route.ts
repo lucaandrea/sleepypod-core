@@ -1,4 +1,4 @@
-import { authConfigured, authorized, issueSession, sameOrigin, SESSION_COOKIE, SESSION_SECONDS, PERSONAL_SESSION_COOKIE, validOwnerToken } from '@/src/auth/access'
+import { authConfigured, authorized, browserSessionDueForRenewal, issueSession, sameOrigin, SESSION_COOKIE, SESSION_SECONDS, PERSONAL_SESSION_COOKIE, validOwnerToken } from '@/src/auth/access'
 import { bindBrowserScope, hasBrowserScope, personalBrowserScopeActive, browserScopeRevision, BrowserScopeConflict } from '@/src/auth/browserScope'
 import { legacyPrivacyDenial, legacyPrivacyState } from '@/src/household/legacyPrivacy'
 
@@ -7,10 +7,33 @@ export const dynamic = 'force-dynamic'
 export function GET(request: Request) {
   const personalSessionActive = hasBrowserScope(request.headers) ? personalBrowserScopeActive(request.headers) : (request.headers.get('cookie') ?? '').split(';').some(value => value.trim().startsWith(`${PERSONAL_SESSION_COOKIE}=`))
   const privacy = legacyPrivacyState()
-  return Response.json({ configured: authConfigured(), authenticated: authorized(request.headers) && privacy === 'legacy', personalSessionActive,
+  const authenticated = authorized(request.headers) && privacy === 'legacy'
+  return Response.json({ configured: authConfigured(), authenticated, personalSessionActive,
+    renewalDue: authenticated && browserSessionDueForRenewal(request.headers),
     personalConnectionRequired: privacy === 'personal_required', privacyAvailable: privacy !== 'unavailable', browserScopeRevision: browserScopeRevision(request.headers) }, {
     headers: { 'Cache-Control': 'no-store' },
   })
+}
+
+/** Renew an active browser connection, retaining the account-switch race checks. */
+export function PUT(request: Request) {
+  if (!sameOrigin(request.headers)) return new Response(null, { status: 403 })
+  if (request.headers.has('authorization') || !authorized(request.headers, 'PUT'))
+    return new Response(null, { status: 401 })
+  const denied = legacyPrivacyDenial()
+  if (denied) return denied
+  if (!browserSessionDueForRenewal(request.headers)) return new Response(null, { status: 204 })
+  const scoped = hasBrowserScope(request.headers)
+  const session = issueSession(Date.now(), scoped)
+  const headers = new Headers({ 'Cache-Control': 'no-store' })
+  if (scoped) {
+    try {
+      headers.append('Set-Cookie', bindBrowserScope(request, 'owner', session))
+    }
+    catch (error) { return new Response(null, { status: error instanceof BrowserScopeConflict ? 409 : 503 }) }
+  }
+  headers.append('Set-Cookie', sessionCookie(request, session, SESSION_SECONDS))
+  return new Response(null, { status: 204, headers })
 }
 
 export async function POST(request: Request) {

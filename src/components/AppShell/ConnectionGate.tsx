@@ -20,11 +20,16 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
       try {
         const response = await fetch('/api/auth/session', { cache: 'no-store' })
         if (!response.ok) throw new Error('Controller unavailable')
-        const result = await response.json() as { configured: boolean, authenticated: boolean, personalSessionActive?: boolean, personalConnectionRequired?: boolean, privacyAvailable?: boolean }
+        const result = await response.json() as { configured: boolean, authenticated: boolean, personalSessionActive?: boolean, personalConnectionRequired?: boolean, privacyAvailable?: boolean, renewalDue?: boolean, browserScopeRevision?: string | null }
         if (result.privacyAvailable === false) throw new Error('Privacy state unavailable')
         if (alive && generation === accountGeneration.current) {
           personalSessionActive.current = result.personalSessionActive === true
           setState(result.personalConnectionRequired ? 'personal' : result.authenticated ? 'connected' : result.configured ? 'locked' : 'unconfigured')
+          if (result.authenticated && result.renewalDue) {
+            // A concurrent account change wins on the server. The next normal
+            // check picks up its result; renewal never asks for or stores a key.
+            await fetch('/api/auth/session', { method: 'PUT', headers: result.browserScopeRevision ? { 'X-Sleepypod-Browser-Revision': result.browserScopeRevision } : {} }).catch(() => undefined)
+          }
         }
       }
       catch {
@@ -126,7 +131,7 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
               ? <p className="text-fg-2">This controller needs an owner connection key. Complete controller setup before connecting.</p>
               : (
                   <>
-                    <p className="text-fg-2">Enter your Pod connection key. Your browser keeps a private, temporary session.</p>
+                    <p className="text-fg-2">Enter your Pod connection key. Your private browser session lasts 30 days and renews automatically when you return near its expiry. You can disconnect anytime in Settings.</p>
                     <label className="flex flex-col gap-2">
                       Connection key
                       <input type="password" value={token} onChange={event => setToken(event.target.value)} autoComplete="current-password" spellCheck={false} required minLength={32} maxLength={4096} className="min-h-12 rounded-ctl border border-line-2 bg-field px-3" />
