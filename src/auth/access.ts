@@ -4,7 +4,8 @@ import { legacyPrivacyDenial, legacyPrivacyState } from '@/src/household/legacyP
 
 export const SESSION_COOKIE = 'sleepypod_session'
 export const PERSONAL_SESSION_COOKIE = 'sleepypod_personal_session'
-export const SESSION_SECONDS = 12 * 60 * 60
+export const SESSION_SECONDS = 30 * 24 * 60 * 60
+const SESSION_RENEWAL_SECONDS = 7 * 24 * 60 * 60
 const TOKEN_MIN_LENGTH = 32
 
 function ownerToken(): string | null {
@@ -45,6 +46,15 @@ function validSession(received: string, now = Date.now()): boolean {
   if (!Number.isFinite(remaining) || remaining <= 0 || remaining > SESSION_SECONDS) return false
   const expected = createHmac('sha256', token).update(`sleepypod-session-${scoped ? 'v2' : 'v1'}:${expires}.${nonce}`).digest('base64url')
   return equalSecret(signature, expected)
+}
+
+/** Call only after authorization; renewal never authenticates an expired cookie. */
+export function browserSessionDueForRenewal(headers: Headers, now = Date.now()): boolean {
+  const session = (headers.get('cookie') ?? '').split(';').map(value => value.trim())
+    .find(value => value.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1)
+  if (!session || !validSession(session, now)) return false
+  const expires = Number((session.startsWith('v2.') ? session.slice(3) : session).split('.')[0])
+  return expires - Math.floor(now / 1000) <= SESSION_RENEWAL_SECONDS
 }
 
 export function sameOrigin(headers: Headers, allowDifferentPort = false): boolean {
