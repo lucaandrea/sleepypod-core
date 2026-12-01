@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { migratedComfortDatabase } from '@/src/comfort/tests/databaseFixture'
 import { authorized, issueSession, requireAccess, SESSION_COOKIE, SESSION_SECONDS, PERSONAL_SESSION_COOKIE } from './access'
-import { DELETE, GET, POST } from '../../app/api/auth/session/route'
+import { DELETE, GET, POST, PUT } from '../../app/api/auth/session/route'
 
 const token = 'test-only-owner-key-with-over-thirty-two-characters'
 const origin = 'http://pod.local:3000'
@@ -103,6 +103,60 @@ describe('browser session endpoint', () => {
     const request = new Request(origin, { headers: { host: 'pod.local:3000', cookie } })
     expect(await GET(request).json()).toMatchObject({ authenticated: true })
     expect(DELETE(new Request(origin, { method: 'DELETE', headers: browserHeaders() })).headers.get('set-cookie')).toContain('Max-Age=0')
+  })
+
+  it('keeps a connection across nights and renews only near expiry', async () => {
+    const session = issueSession()
+    const headers = browserHeaders(session)
+    vi.setSystemTime(now + 2 * 24 * 60 * 60 * 1000)
+    expect(await GET(new Request(origin, { headers })).json()).toMatchObject({ authenticated: true, renewalDue: false })
+    expect(PUT(new Request(origin, { method: 'PUT', headers })).headers.has('set-cookie')).toBe(false)
+    vi.setSystemTime(now + 24 * 24 * 60 * 60 * 1000)
+    expect(await GET(new Request(origin, { headers })).json()).toMatchObject({ authenticated: true, renewalDue: true })
+    const renewed = PUT(new Request(origin, { method: 'PUT', headers }))
+    expect(renewed.status).toBe(204)
+    const cookie = renewed.headers.get('set-cookie') ?? ''
+    expect(cookie).toContain(`Max-Age=${SESSION_SECONDS}`)
+    expect(cookie).toContain('HttpOnly; SameSite=Strict')
+    expect(cookie).not.toContain(token)
+    vi.setSystemTime(now + 31 * 24 * 60 * 60 * 1000)
+    expect(authorized(new Headers({ host: 'pod.local:3000', cookie }))).toBe(true)
+    expect(PUT(new Request(origin, { method: 'PUT', headers })).status).toBe(401)
+  })
+
+  it('rejects cross-site, bearer-only, rotated and duplicate-cookie renewal', () => {
+    const session = issueSession(now - 24 * 24 * 60 * 60 * 1000)
+    expect(PUT(new Request(origin, { method: 'PUT', headers: browserHeaders(session, 'http://other.local:3000') })).status).toBe(403)
+    const headers = browserHeaders(session)
+    headers.set('authorization', `Bearer ${token}`)
+    expect(PUT(new Request(origin, { method: 'PUT', headers })).status).toBe(401)
+    headers.delete('authorization')
+    headers.append('cookie', `${SESSION_COOKIE}=${session}`)
+    expect(PUT(new Request(origin, { method: 'PUT', headers })).status).toBe(401)
+    vi.stubEnv('SLEEPYPOD_AUTH_TOKEN', token + '-rotated')
+    expect(PUT(new Request(origin, { method: 'PUT', headers: browserHeaders(session) })).status).toBe(401)
+  })
+
+  it('renews scoped owners atomically and cannot revive a signed-out account', async () => {
+    vi.stubEnv('SLEEPYPOD_HOUSEHOLD_PREPARATION', '1')
+    const loginResponse = await login(JSON.stringify({ token }))
+    const cookie = loginResponse.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
+    const headers = new Headers({ host: 'pod.local:3000', origin, cookie })
+    vi.setSystemTime(now + 24 * 24 * 60 * 60 * 1000)
+    const state = await GET(new Request(origin, { headers })).json()
+    headers.set('x-sleepypod-browser-revision', 'stale-revision')
+    expect(PUT(new Request(origin, { method: 'PUT', headers })).status).toBe(409)
+    headers.set('x-sleepypod-browser-revision', state.browserScopeRevision)
+    const renewed = PUT(new Request(origin, { method: 'PUT', headers }))
+    expect(renewed.status).toBe(204)
+    expect(renewed.headers.getSetCookie()).toHaveLength(2)
+    expect(authorized(headers)).toBe(false)
+    headers.set('cookie', renewed.headers.getSetCookie().map(value => value.split(';')[0]).join('; '))
+    expect(authorized(headers)).toBe(true)
+    const renewedState = await GET(new Request(origin, { headers })).json()
+    headers.set('x-sleepypod-browser-revision', renewedState.browserScopeRevision)
+    expect(DELETE(new Request(origin, { method: 'DELETE', headers })).status).toBe(204)
+    expect(PUT(new Request(origin, { method: 'PUT', headers })).status).toBe(401)
   })
 
   it('rejects invalid tokens, malformed or oversized bodies and cross-site login', async () => {
